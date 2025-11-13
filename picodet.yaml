@@ -1,0 +1,87 @@
+_BASE_: [
+  "../datasets/coco_detection.yml",
+  "../runtime.yml",
+  "../picodet/_base_/optimizer_300e.yml",
+  "../picodet/_base_/picodet_l_320.yml",   # L 사이즈, 320 입력
+  "../picodet/_base_/picodet_320_reader.yml"
+]
+
+# --- 모델 ---
+arch: PicoDet
+PicoDet:
+  backbone: LCNet        # CPU 친화 백본
+  neck: LCPAN
+  head: PicoHead
+  # num_classes는 Head 아래에서 지정
+
+PicoHead:
+  conv_feat:
+    name: PicoFeat
+  feat_in: 160
+  feat_out: 160
+  num_classes: 2         # ★ 클래스 수 = 2
+  reg_max: 7
+  use_sigmoid_loss: true
+  static_assigner_epoch: 4
+  # 기본 라벨 어사인/손실 유지 (앵커프리라 CPU 학습 유리)
+
+# --- 입력 크기 ---
+EvalReader:
+  inputs_def:
+    image_shape: [3, 320, 320]
+
+TrainReader:
+  sample_transforms:
+    - Decode: {}
+    - RandomDistort: {brightness: 0.1, contrast: 0.1, saturation: 0.1, hue: 0.05}
+    - RandomExpand: {ratio: 1.0}       # 관계가 깨질 수 있어 확장은 최소화
+    - RandomFlip: {}
+    # 관계 보존을 위해 RandomCrop는 제한적으로 사용하거나 비활성화
+    # - RandomCrop: {keys: ['image', 'gt_bbox'], allow_no_bbox: false, avoid_box: true}
+    - Resize: {target_size: [320, 320], keep_ratio: false}
+    - NormalizeImage: {is_scale: true, mean: [0.485,0.456,0.406], std: [0.229,0.224,0.225]}
+    - Permute: {}
+    - Gt2YoloTarget: {downsample_ratios: [8, 16, 32]}
+
+  batch_size: 64          # CPU 메모리에 맞게 조절 (가능하면 크게)
+  worker_num: 4           # 코어 수에 맞춰 조절
+
+# --- 데이터셋 (COCO 형식) ---
+TrainDataset:
+  !COCODataSet
+    image_dir: images/train
+    anno_path: annotations/instances_train.json
+    dataset_dir: dataset_root
+    with_background: false
+    # ★ A=0, B=1 순서로 categories 정의
+
+EvalDataset:
+  !COCODataSet
+    image_dir: images/val
+    anno_path: annotations/instances_val.json
+    dataset_dir: dataset_root
+    with_background: false
+
+TestDataset:
+  !ImageFolder
+    anno_path: annotations/instances_val.json
+
+# --- 옵티마이저/스케줄 ---
+epoch: 300
+LearningRate:
+  base_lr: 0.16
+  schedulers:
+    - !CosineDecay {max_epochs: 300}
+    - !LinearWarmup {start_factor: 0.1, steps: 1000}
+OptimizerBuilder:
+  optimizer:
+    type: Momentum
+    momentum: 0.9
+  regularizer:
+    factor: 0.00004
+    type: L2
+
+# --- AMP(bf16) ---
+# CPU이고 AVX512-bf16 있는 경우만 활성화 권장
+# use_amp: True
+# amp_level: O1
